@@ -1,0 +1,7 @@
+name=CJS Zombie Restore
+id=cjsZombieRestore
+description=Adds Lua console commands for previewing and restoring indoor zombies in the current building.
+poster=poster.png
+author=CJ Storrs
+modversion=0.1.0
+versionMin=42.0.0
