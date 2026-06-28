@@ -1,6 +1,6 @@
 CJSZombieRestore = CJSZombieRestore or {}
 
-CJSZombieRestore.version = "0.1.1"
+CJSZombieRestore.version = "0.2.0"
 
 local MOD_ID = "cjsZombieRestore"
 
@@ -149,16 +149,12 @@ local function addFloorCount(stats, z, key)
     stats.floors[f][key] = stats.floors[f][key] + 1
 end
 
-local function getBuildingDefFromPlayer(player)
-    local def = safeCall(function() return player:getCurrentBuildingDef() end, nil)
-    if def then return def end
-
-    local square = safeCall(function() return player:getCurrentSquare() end, nil) or safeCall(function() return player:getSquare() end, nil)
+local function getBuildingDefFromSquare(square)
     if not square then return nil end
 
     local building = safeCall(function() return square:getBuilding() end, nil)
     if building then
-        def = safeCall(function() return building:getDef() end, nil)
+        local def = safeCall(function() return building:getDef() end, nil)
         if def then return def end
     end
 
@@ -171,6 +167,14 @@ local function getBuildingDefFromPlayer(player)
     end
 
     return nil
+end
+
+local function getBuildingDefFromPlayer(player)
+    local def = safeCall(function() return player:getCurrentBuildingDef() end, nil)
+    if def then return def end
+
+    local square = safeCall(function() return player:getCurrentSquare() end, nil) or safeCall(function() return player:getSquare() end, nil)
+    return getBuildingDefFromSquare(square)
 end
 
 local function defContainsSquare(def, square)
@@ -401,18 +405,7 @@ local function calculateTarget(spawnableSquares, currentZombies, opts)
     return target, needed, raw, pop
 end
 
-local function buildAnalysis(capOverride, opts, playerIndex)
-    local merged = mergeOptions(capOverride, opts)
-    local player = playerAt(playerIndex)
-    if not player then
-        return nil, "No player found."
-    end
-
-    local def = getBuildingDefFromPlayer(player)
-    if not def then
-        return nil, "Stand inside a detected building first. PZ returned no current building metadata."
-    end
-
+local function buildAnalysisForDef(def, player, merged, source)
     local stats = collectBuildingSquares(def)
     local spawnableSquares = 0
 
@@ -463,7 +456,87 @@ local function buildAnalysis(capOverride, opts, playerIndex)
         planned = planned,
         pop = pop,
         candidates = stats.candidates,
+        source = source,
     }, nil
+end
+
+local function buildAnalysis(capOverride, opts, playerIndex)
+    local merged = mergeOptions(capOverride, opts)
+    local player = playerAt(playerIndex)
+    if not player then
+        return nil, "No player found."
+    end
+
+    local def = getBuildingDefFromPlayer(player)
+    if not def then
+        return nil, "Stand inside a detected building first. PZ returned no current building metadata."
+    end
+
+    return buildAnalysisForDef(def, player, merged, { mode = "here" })
+end
+
+local function parseAtArgs(x, y, z, capOverride, opts, playerIndex)
+    local parsedX = tonumber(x)
+    local parsedY = tonumber(y)
+    if not parsedX or not parsedY then
+        return nil, "x and y coordinates are required numbers."
+    end
+
+    if type(z) == "table" then
+        playerIndex = opts
+        opts = z
+        capOverride = nil
+        z = nil
+    elseif type(capOverride) == "table" and opts == nil then
+        opts = capOverride
+        capOverride = nil
+    end
+
+    local parsedZ = nil
+    if z ~= nil then
+        parsedZ = tonumber(z)
+        if not parsedZ then
+            return nil, "z coordinate must be a number when provided."
+        end
+    end
+
+    return {
+        x = math.floor(parsedX),
+        y = math.floor(parsedY),
+        z = parsedZ and math.floor(parsedZ) or nil,
+        capOverride = capOverride,
+        opts = opts,
+        playerIndex = playerIndex,
+    }, nil
+end
+
+local function buildAnalysisAt(x, y, z, capOverride, opts, playerIndex)
+    local args, err = parseAtArgs(x, y, z, capOverride, opts, playerIndex)
+    if not args then return nil, err end
+
+    local player = playerAt(args.playerIndex)
+    if not player then
+        return nil, "No player found."
+    end
+
+    local targetZ = args.z
+    if targetZ == nil then
+        targetZ = math.floor(player:getZ())
+    end
+
+    local cell = getCell()
+    local square = cell and cell:getGridSquare(args.x, args.y, targetZ) or nil
+    if not square then
+        return nil, "No loaded square found at " .. tostring(args.x) .. "," .. tostring(args.y) .. "," .. tostring(targetZ) .. "."
+    end
+
+    local def = getBuildingDefFromSquare(square)
+    if not def then
+        return nil, "No building detected at " .. tostring(args.x) .. "," .. tostring(args.y) .. "," .. tostring(targetZ) .. "."
+    end
+
+    local merged = mergeOptions(args.capOverride, args.opts)
+    return buildAnalysisForDef(def, player, merged, { mode = "at", x = args.x, y = args.y, z = targetZ })
 end
 
 local function shuffle(list)
@@ -523,6 +596,11 @@ end
 
 local function printAnalysis(prefix, analysis)
     local bounds = analysis.bounds
+    if analysis.source and analysis.source.mode == "at" then
+        log(prefix .. " target square x=" .. tostring(analysis.source.x)
+            .. " y=" .. tostring(analysis.source.y)
+            .. " z=" .. tostring(analysis.source.z))
+    end
     log(prefix .. " building bounds x=" .. tostring(bounds.x1) .. "-" .. tostring(bounds.x2)
         .. " y=" .. tostring(bounds.y1) .. "-" .. tostring(bounds.y2)
         .. " z=" .. tostring(bounds.z1) .. "-" .. tostring(bounds.z2))
@@ -632,18 +710,19 @@ function CJSZombieRestore.previewHere(capOverride, opts, playerIndex)
     return analysis
 end
 
-function CJSZombieRestore.spawnHere(capOverride, opts, playerIndex)
-    if activeQueue then
-        log("spawn already running. Use CJSZombieRestore.stop() first if you want to cancel it.")
-        return nil
-    end
-
-    local analysis, err = buildAnalysis(capOverride, opts, playerIndex)
+function CJSZombieRestore.previewAt(x, y, z, capOverride, opts, playerIndex)
+    local analysis, err = buildAnalysisAt(x, y, z, capOverride, opts, playerIndex)
     if not analysis then
-        log("spawn failed: " .. tostring(err))
+        log("previewAt failed: " .. tostring(err))
         return nil
     end
 
+    printAnalysis("previewAt", analysis)
+    CJSZombieRestore.lastPreview = analysis
+    return analysis
+end
+
+local function startSpawn(analysis)
     if analysis.planned <= 0 then
         printAnalysis("spawn", analysis)
         log("nothing to spawn.")
@@ -672,6 +751,36 @@ function CJSZombieRestore.spawnHere(capOverride, opts, playerIndex)
     queueHookAdd()
 
     return analysis
+end
+
+function CJSZombieRestore.spawnHere(capOverride, opts, playerIndex)
+    if activeQueue then
+        log("spawn already running. Use CJSZombieRestore.stop() first if you want to cancel it.")
+        return nil
+    end
+
+    local analysis, err = buildAnalysis(capOverride, opts, playerIndex)
+    if not analysis then
+        log("spawn failed: " .. tostring(err))
+        return nil
+    end
+
+    return startSpawn(analysis)
+end
+
+function CJSZombieRestore.spawnAt(x, y, z, capOverride, opts, playerIndex)
+    if activeQueue then
+        log("spawn already running. Use CJSZombieRestore.stop() first if you want to cancel it.")
+        return nil
+    end
+
+    local analysis, err = buildAnalysisAt(x, y, z, capOverride, opts, playerIndex)
+    if not analysis then
+        log("spawnAt failed: " .. tostring(err))
+        return nil
+    end
+
+    return startSpawn(analysis)
 end
 
 function CJSZombieRestore.status()
@@ -705,8 +814,12 @@ end
 function CJSZombieRestore.help()
     log("commands:")
     log("  CJSZombieRestore.previewHere()")
+    log("  CJSZombieRestore.previewAt(5148, 15408)")
+    log("  CJSZombieRestore.previewAt(5148, 15408, 0)")
     log("  CJSZombieRestore.spawnHere()")
     log("  CJSZombieRestore.spawnHere(200)")
+    log("  CJSZombieRestore.spawnAt(5148, 15408)")
+    log("  CJSZombieRestore.spawnAt(5148, 15408, 0, 200)")
     log("  CJSZombieRestore.spawnHere(200, { includePlayerFloor = true })")
     log("  CJSZombieRestore.spawnHere(200, { avoidOnScreen = true })")
     log("  CJSZombieRestore.status()")
