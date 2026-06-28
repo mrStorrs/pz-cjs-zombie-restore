@@ -1,6 +1,6 @@
 CJSZombieRestore = CJSZombieRestore or {}
 
-CJSZombieRestore.version = "0.1.0"
+CJSZombieRestore.version = "0.1.1"
 
 local MOD_ID = "cjsZombieRestore"
 
@@ -13,7 +13,7 @@ local defaults = {
     minPlayerDistance = 14,
     excludePlayerFloor = true,
     avoidVisible = true,
-    avoidOnScreen = true,
+    avoidOnScreen = false,
     sittingChance = 18,
 }
 
@@ -708,6 +708,7 @@ function CJSZombieRestore.help()
     log("  CJSZombieRestore.spawnHere()")
     log("  CJSZombieRestore.spawnHere(200)")
     log("  CJSZombieRestore.spawnHere(200, { includePlayerFloor = true })")
+    log("  CJSZombieRestore.spawnHere(200, { avoidOnScreen = true })")
     log("  CJSZombieRestore.status()")
     log("  CJSZombieRestore.stop()")
 end
